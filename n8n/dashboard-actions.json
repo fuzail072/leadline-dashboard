@@ -1,0 +1,165 @@
+{
+  "name": "LeadLine — Dashboard Actions",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "dashboard-action",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "b2000000-0000-0000-0000-000000000001",
+      "name": "Dashboard Action Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Validate the action payload coming from the Next.js dashboard\nconst b = $input.item.json.body || $input.item.json;\nconst allowed = ['set_status', 'send_followup', 'call_now', 'requeue'];\n\nif (!allowed.includes(b.action)) {\n  throw new Error('Unknown action: ' + b.action);\n}\nif (!b.lead_id) {\n  throw new Error('Missing lead_id');\n}\n\nreturn { json: { action: b.action, lead_id: b.lead_id, status: b.status || null } };"
+      },
+      "id": "b2000000-0000-0000-0000-000000000002",
+      "name": "Validate Action",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.SUPABASE_URL }}/rest/v1/leads?id=eq.{{ $json.lead_id }}&select=*",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Authorization", "value": "Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "b2000000-0000-0000-0000-000000000003",
+      "name": "Fetch Lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose" },
+          "conditions": [
+            {
+              "leftValue": "={{ $('Validate Action').item.json.action }}",
+              "rightValue": "call_now",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b2000000-0000-0000-0000-000000000004",
+      "name": "Is Call Action?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.retellai.com/v2/create-phone-call",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "Bearer {{ $env.RETELL_API_KEY }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  from_number: $env.RETELL_FROM_NUMBER,\n  to_number: $json[0].phone,\n  override_agent_id: $env.RETELL_AGENT_ID,\n  retell_llm_dynamic_variables: {\n    lead_name: $json[0].name,\n    service: $json[0].service,\n    score_reason: $json[0].score_reason\n  }\n}) }}",
+        "options": {}
+      },
+      "id": "b2000000-0000-0000-0000-000000000005",
+      "name": "Retell AI Outbound Call",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1120, 180]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.SUPABASE_URL }}/rest/v1/leads?id=eq.{{ $('Validate Action').item.json.lead_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Authorization", "value": "Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify(\n  $('Validate Action').item.json.action === 'set_status'\n    ? { status: $('Validate Action').item.json.status }\n    : $('Validate Action').item.json.action === 'requeue'\n      ? { status: 'qualified' }\n      : {}\n) }}",
+        "options": {}
+      },
+      "id": "b2000000-0000-0000-0000-000000000006",
+      "name": "Update Lead (Supabase)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1120, 420]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL }}/rest/v1/lead_events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Authorization", "value": "Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  lead_id: $('Validate Action').item.json.lead_id,\n  type: $('Validate Action').item.json.action === 'call_now' ? 'call' : 'system',\n  body: 'Dashboard action executed: ' + $('Validate Action').item.json.action\n}) }}",
+        "options": {}
+      },
+      "id": "b2000000-0000-0000-0000-000000000007",
+      "name": "Log Action Event",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1340, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, action: $('Validate Action').item.json.action }) }}",
+        "options": {}
+      },
+      "id": "b2000000-0000-0000-0000-000000000008",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1560, 300]
+    }
+  ],
+  "connections": {
+    "Dashboard Action Webhook": { "main": [[{ "node": "Validate Action", "type": "main", "index": 0 }]] },
+    "Validate Action": { "main": [[{ "node": "Fetch Lead", "type": "main", "index": 0 }]] },
+    "Fetch Lead": { "main": [[{ "node": "Is Call Action?", "type": "main", "index": 0 }]] },
+    "Is Call Action?": {
+      "main": [
+        [{ "node": "Retell AI Outbound Call", "type": "main", "index": 0 }],
+        [{ "node": "Update Lead (Supabase)", "type": "main", "index": 0 }]
+      ]
+    },
+    "Retell AI Outbound Call": { "main": [[{ "node": "Log Action Event", "type": "main", "index": 0 }]] },
+    "Update Lead (Supabase)": { "main": [[{ "node": "Log Action Event", "type": "main", "index": 0 }]] },
+    "Log Action Event": { "main": [[{ "node": "Respond", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {}
+}
